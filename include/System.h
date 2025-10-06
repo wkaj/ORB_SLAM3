@@ -130,6 +130,9 @@ public:
     // since last call to this function
     bool MapChanged();
 
+    // WKAJ
+    bool UpdateViewer();
+
     // Reset the system (clear Atlas or the active map)
     void Reset();
     void ResetActiveMap();

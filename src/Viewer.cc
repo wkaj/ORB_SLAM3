@@ -200,7 +200,7 @@ void Viewer::Run()
             .SetBounds(0.0, 1.0, pangolin::Attach::Pix(175), 1.0, -1024.0f/768.0f)
             .SetHandler(new pangolin::Handler3D(s_cam));
 
-    pangolin::OpenGlMatrix Twc, Twr;
+    pangolin::OpenGlMatrix Twc;
     Twc.SetIdentity();
     pangolin::OpenGlMatrix Ow; // Oriented with g in the z axis
     Ow.SetIdentity();
@@ -383,6 +383,276 @@ void Viewer::Run()
     SetFinish();
 }
 
+// WKAJ: struct to hold the variables of the viewer when used in main thread across
+// Initialise and main thread Update.
+struct ViewerData
+{
+    ViewerData() 
+        : menuFollowCamera("menu.Follow Camera",false,true)
+        , menuCamView("menu.Camera View",false,false)
+        , menuTopView("menu.Top View",false,false)
+        , menuShowPoints("menu.Show Points",true,true)
+        , menuShowKeyFrames("menu.Show KeyFrames",true,true)
+        , menuShowGraph("menu.Show Graph",false,true)
+        , menuShowInertialGraph("menu.Show Inertial Graph",true,true)
+        , menuLocalizationMode("menu.Localization Mode",false,true)
+        , menuReset("menu.Reset",false,false)
+        , menuStop("menu.Stop",false,false)
+        , menuStepByStep("menu.Step By Step",false,true)
+        , menuStep("menu.Step",false,false)
+        , menuShowOptLba("menu.Show LBA opt", false, true)
+        , s_cam()
+        , d_cam(NULL)
+        , Twc()
+        , bFollow(true)
+        , bLocalizationMode(false)
+        , bStepByStep(false)
+        , bCameraView(true)
+        , trackedImageScale(false)
+    {}
+
+    pangolin::Var<bool> menuFollowCamera;
+    pangolin::Var<bool> menuCamView;
+    pangolin::Var<bool> menuTopView;
+    pangolin::Var<bool> menuShowPoints;
+    pangolin::Var<bool> menuShowKeyFrames;
+    pangolin::Var<bool> menuShowGraph;
+    pangolin::Var<bool> menuShowInertialGraph;
+    pangolin::Var<bool> menuLocalizationMode;
+    pangolin::Var<bool> menuReset;
+    pangolin::Var<bool> menuStop;
+    pangolin::Var<bool> menuStepByStep;  // false, true
+    pangolin::Var<bool> menuStep;
+
+    pangolin::Var<bool> menuShowOptLba;
+
+    pangolin::OpenGlRenderState s_cam;
+    pangolin::View* d_cam;
+    pangolin::OpenGlMatrix Twc;
+    pangolin::OpenGlMatrix Ow;
+
+    bool bFollow;
+    bool bLocalizationMode;
+    bool bStepByStep;
+    bool bCameraView;
+    float trackedImageScale;
+};
+
+void Viewer::Initialize()
+{
+    mbFinished = false;
+    mbStopped = false;
+
+    pangolin::CreateWindowAndBind("ORB-SLAM3: Map Viewer",1024,768);
+
+    // 3D Mouse handler requires depth testing to be enabled
+    glEnable(GL_DEPTH_TEST);
+
+    // Issue specific OpenGl we might need
+    glEnable (GL_BLEND);
+    glBlendFunc (GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+
+    pangolin::CreatePanel("menu").SetBounds(0.0,1.0,0.0,pangolin::Attach::Pix(175));
+
+    mData = new ViewerData();
+
+    // Define Camera Render Object (for view / scene browsing)
+    mData->s_cam = pangolin::OpenGlRenderState(
+                pangolin::ProjectionMatrix(1024,768,mViewpointF,mViewpointF,512,389,0.1,1000),
+                pangolin::ModelViewLookAt(mViewpointX,mViewpointY,mViewpointZ, 0,0,0,0.0,-1.0, 0.0)
+                );
+
+    // Add named OpenGL viewport to window and provide 3D Handler
+    mData->d_cam = &(pangolin::CreateDisplay()
+            .SetBounds(0.0, 1.0, pangolin::Attach::Pix(175), 1.0, -1024.0f/768.0f)
+            .SetHandler(new pangolin::Handler3D(mData->s_cam)));
+
+    mData->Twc.SetIdentity();
+    mData->Ow.SetIdentity();
+    cv::namedWindow("ORB-SLAM3: Current Frame");
+
+    if(mpTracker->mSensor == mpSystem->MONOCULAR || mpTracker->mSensor == mpSystem->STEREO || mpTracker->mSensor == mpSystem->RGBD)
+    {
+        mData->menuShowGraph = true;
+    }
+
+    mData->trackedImageScale = mpTracker->GetImageScale();
+
+    cout << "Starting the Viewer" << endl;
+}
+
+bool Viewer::Update()
+{
+    if (mData == NULL)
+    {
+        cout << "ERROR: No Viewer data defined, must call Initialize()" << endl;
+        return false;
+    }
+
+    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+
+    mpMapDrawer->GetCurrentOpenGLCameraMatrix(mData->Twc,mData->Ow);
+
+    if(mbStopTrack)
+    {
+        mData->menuStepByStep = true;
+        mbStopTrack = false;
+    }
+
+    if(mData->menuFollowCamera && mData->bFollow)
+    {
+        if(mData->bCameraView)
+            mData->s_cam.Follow(mData->Twc);
+        else
+            mData->s_cam.Follow(mData->Ow);
+    }
+    else if(mData->menuFollowCamera && !mData->bFollow)
+    {
+        if(mData->bCameraView)
+        {
+            mData->s_cam.SetProjectionMatrix(pangolin::ProjectionMatrix(1024,768,mViewpointF,mViewpointF,512,389,0.1,1000));
+            mData->s_cam.SetModelViewMatrix(pangolin::ModelViewLookAt(mViewpointX,mViewpointY,mViewpointZ, 0,0,0,0.0,-1.0, 0.0));
+            mData->s_cam.Follow(mData->Twc);
+        }
+        else
+        {
+            mData->s_cam.SetProjectionMatrix(pangolin::ProjectionMatrix(1024,768,3000,3000,512,389,0.1,1000));
+            mData->s_cam.SetModelViewMatrix(pangolin::ModelViewLookAt(0,0.01,10, 0,0,0,0.0,0.0, 1.0));
+            mData->s_cam.Follow(mData->Ow);
+        }
+        mData->bFollow = true;
+    }
+    else if(!mData->menuFollowCamera && mData->bFollow)
+    {
+        mData->bFollow = false;
+    }
+
+    if(mData->menuCamView)
+    {
+        mData->menuCamView = false;
+        mData->bCameraView = true;
+        mData->s_cam.SetProjectionMatrix(pangolin::ProjectionMatrix(1024,768,mViewpointF,mViewpointF,512,389,0.1,10000));
+        mData->s_cam.SetModelViewMatrix(pangolin::ModelViewLookAt(mViewpointX,mViewpointY,mViewpointZ, 0,0,0,0.0,-1.0, 0.0));
+        mData->s_cam.Follow(mData->Twc);
+    }
+
+    if(mData->menuTopView && mpMapDrawer->mpAtlas->isImuInitialized())
+    {
+        mData->menuTopView = false;
+        mData->bCameraView = false;
+        mData->s_cam.SetProjectionMatrix(pangolin::ProjectionMatrix(1024,768,3000,3000,512,389,0.1,10000));
+        mData->s_cam.SetModelViewMatrix(pangolin::ModelViewLookAt(0,0.01,50, 0,0,0,0.0,0.0, 1.0));
+        mData->s_cam.Follow(mData->Ow);
+    }
+
+    if(mData->menuLocalizationMode && !mData->bLocalizationMode)
+    {
+        mpSystem->ActivateLocalizationMode();
+        mData->bLocalizationMode = true;
+    }
+    else if(!mData->menuLocalizationMode && mData->bLocalizationMode)
+    {
+        mpSystem->DeactivateLocalizationMode();
+        mData->bLocalizationMode = false;
+    }
+
+    if(mData->menuStepByStep && !mData->bStepByStep)
+    {
+        //cout << "Viewer: step by step" << endl;
+        mpTracker->SetStepByStep(true);
+        mData->bStepByStep = true;
+    }
+    else if(!mData->menuStepByStep && mData->bStepByStep)
+    {
+        mpTracker->SetStepByStep(false);
+        mData->bStepByStep = false;
+    }
+
+    if(mData->menuStep)
+    {
+        mpTracker->mbStep = true;
+        mData->menuStep = false;
+    }
+
+
+    mData->d_cam->Activate(mData->s_cam);
+    glClearColor(1.0f,1.0f,1.0f,1.0f);
+    mpMapDrawer->DrawCurrentCamera(mData->Twc);
+    if(mData->menuShowKeyFrames || mData->menuShowGraph || mData->menuShowInertialGraph || mData->menuShowOptLba)
+        mpMapDrawer->DrawKeyFrames(mData->menuShowKeyFrames,mData->menuShowGraph, mData->menuShowInertialGraph, mData->menuShowOptLba);
+    if(mData->menuShowPoints)
+        mpMapDrawer->DrawMapPoints();
+
+    pangolin::FinishFrame();
+
+    cv::Mat toShow;
+    cv::Mat im = mpFrameDrawer->DrawFrame(mData->trackedImageScale);
+
+    if(both){
+        cv::Mat imRight = mpFrameDrawer->DrawRightFrame(mData->trackedImageScale);
+        cv::hconcat(im,imRight,toShow);
+    }
+    else{
+        toShow = im;
+    }
+
+    if(mImageViewerScale != 1.f)
+    {
+        int width = toShow.cols * mImageViewerScale;
+        int height = toShow.rows * mImageViewerScale;
+        cv::resize(toShow, toShow, cv::Size(width, height));
+    }
+
+    cv::imshow("ORB-SLAM3: Current Frame",toShow);
+    cv::waitKey(mT);
+
+    if(mData->menuReset)
+    {
+        mData->menuShowGraph = true;
+        mData->menuShowInertialGraph = true;
+        mData->menuShowKeyFrames = true;
+        mData->menuShowPoints = true;
+        mData->menuLocalizationMode = false;
+        if(mData->bLocalizationMode)
+            mpSystem->DeactivateLocalizationMode();
+        mData->bLocalizationMode = false;
+        mData->bFollow = true;
+        mData->menuFollowCamera = true;
+        mpSystem->ResetActiveMap();
+        mData->menuReset = false;
+    }
+
+    if(mData->menuStop)
+    {
+        if(mData->bLocalizationMode)
+            mpSystem->DeactivateLocalizationMode();
+
+        // Stop all threads
+        mpSystem->Shutdown();
+
+        // Save camera trajectory
+        mpSystem->SaveTrajectoryEuRoC("CameraTrajectory.txt");
+        mpSystem->SaveKeyFrameTrajectoryEuRoC("KeyFrameTrajectory.txt");
+        mData->menuStop = false;
+    }
+
+    if(Stop())
+    {
+        while(isStopped())
+        {
+            usleep(3000);
+        }
+    }
+
+    if(CheckFinish())
+    {
+        SetFinish();
+        return true;
+    }
+
+    return false;
+}
+
 void Viewer::RequestFinish()
 {
     unique_lock<mutex> lock(mMutexFinish);
@@ -441,6 +711,10 @@ bool Viewer::Stop()
 void Viewer::Release()
 {
     unique_lock<mutex> lock(mMutexStop);
+
+    delete mData;
+    mData = NULL;
+
     mbStopped = false;
 }
 

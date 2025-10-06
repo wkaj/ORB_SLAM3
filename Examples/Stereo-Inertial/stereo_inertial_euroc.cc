@@ -208,6 +208,8 @@ int main(int argc, char **argv)
 
             if(ttrack<T)
                 usleep((T-ttrack)*1e6); // 1e6
+
+            SLAM.UpdateViewer();
         }
 
         if(seq < num_seq - 1)

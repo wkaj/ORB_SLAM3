@@ -230,7 +230,11 @@ System::System(const string &strVocFile, const string &strSettingsFile, const eS
     //if(false) // TODO
     {
         mpViewer = new Viewer(this, mpFrameDrawer,mpMapDrawer,mpTracker,strSettingsFile,settings_);
+#ifdef __APPLE__
+        mpViewer->Initialize();
+#else
         mptViewer = new thread(&Viewer::Run, mpViewer);
+#endif
         mpTracker->SetViewer(mpViewer);
         mpLoopCloser->mpViewer = mpViewer;
         mpViewer->both = mpFrameDrawer->both;
@@ -510,6 +514,14 @@ void System::ResetActiveMap()
 {
     unique_lock<mutex> lock(mMutexReset);
     mbResetActiveMap = true;
+}
+
+bool System::UpdateViewer()
+{
+    if (mpViewer)
+        return mpViewer->Update();
+
+    return false;
 }
 
 void System::Shutdown()
