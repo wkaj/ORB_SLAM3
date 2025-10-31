@@ -42,7 +42,7 @@ find_package(Boost REQUIRED COMPONENTS serialization)
 find_package(OpenSSL COMPONENTS Crypto)
 
 find_package(Eigen3 3.1.0 REQUIRED)
-find_package(Pangolin REQUIRED PATHS ../Pangolin/build NO_DEFAULT_PATH)
+find_package(Pangolin REQUIRED PATHS ~/dev/lib/Pangolin/build NO_DEFAULT_PATH)
 find_package(realsense2)
 
 include_directories(
