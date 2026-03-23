@@ -244,7 +244,19 @@ public:
    * Saves the vocabulary into a text file
    * @param filename
    */
-  void saveToTextFile(const std::string &filename) const;  
+  void saveToTextFile(const std::string &filename) const;
+
+  /**
+   * Loads the vocabulary from a binary file
+   * @param filename
+   */
+  bool loadFromBinaryFile(const std::string &filename);
+
+  /**
+   * Saves the vocabulary into a binary file
+   * @param filename
+   */
+  void saveToBinaryFile(const std::string &filename) const;
 
   /**
    * Saves the vocabulary into a file
@@ -1658,6 +1670,108 @@ std::ostream& operator<<(std::ostream &os,
   os << ", Number of words = " << voc.size();
 
   return os;
+}
+
+// --------------------------------------------------------------------------
+
+template<class TDescriptor, class F>
+bool TemplatedVocabulary<TDescriptor,F>::loadFromBinaryFile(const std::string &filename)
+{
+    fstream f;
+    f.open(filename.c_str(), ios_base::in | ios::binary);
+    if (!f.is_open())
+        return false;
+
+    unsigned int nb_nodes, size_node;
+    f.read((char*)&nb_nodes, sizeof(nb_nodes));
+    f.read((char*)&size_node, sizeof(size_node));
+    f.read((char*)&m_k, sizeof(m_k));
+    f.read((char*)&m_L, sizeof(m_L));
+    f.read((char*)&m_scoring, sizeof(m_scoring));
+    f.read((char*)&m_weighting, sizeof(m_weighting));
+    createScoringObject();
+
+    m_words.clear();
+    m_words.reserve(pow((double)m_k, (double)m_L + 1));
+    m_nodes.clear();
+    m_nodes.resize(nb_nodes + 1);
+    m_nodes[0].id = 0;
+
+    // Pre-allocate all descriptors in one contiguous block to avoid ~1M individual
+    // cv::Mat heap allocations. Each m_nodes[nid].descriptor becomes a row-view
+    // (shared data, ref-counted) into this matrix — no extra mallocs per node.
+    cv::Mat allDescriptors(nb_nodes, F::L, CV_8U);
+
+    // Fix 1 (vs surfii3z): use vector instead of VLA - VLAs are not standard C++
+    std::vector<char> buf(size_node);
+    int nid = 1;
+    while (!f.eof())
+    {
+        f.read(buf.data(), size_node);
+        if (f.gcount() == 0) break;
+
+        m_nodes[nid].id = nid;
+
+        // Fix 2 (vs surfii3z): use memcpy instead of pointer cast to avoid strict
+        // aliasing UB - important for ARM targets (Raspberry Pi, Jetson Nano)
+        NodeId parentId;
+        memcpy(&parentId, buf.data(), sizeof(parentId));
+        m_nodes[nid].parent = parentId;
+        m_nodes[parentId].children.push_back(nid);
+
+        m_nodes[nid].descriptor = allDescriptors.row(nid - 1);
+        memcpy(m_nodes[nid].descriptor.data, buf.data() + sizeof(NodeId), F::L);
+
+        float weight;
+        memcpy(&weight, buf.data() + sizeof(NodeId) + F::L, sizeof(float));
+        m_nodes[nid].weight = weight;
+
+        if (buf[sizeof(NodeId) + F::L + sizeof(float)])
+        {
+            int wid = m_words.size();
+            m_words.resize(wid + 1);
+            m_nodes[nid].word_id = wid;
+            m_words[wid] = &m_nodes[nid];
+        }
+        else
+        {
+            m_nodes[nid].children.reserve(m_k);
+        }
+        nid++;
+    }
+    f.close();
+    return true;
+}
+
+// --------------------------------------------------------------------------
+
+template<class TDescriptor, class F>
+void TemplatedVocabulary<TDescriptor,F>::saveToBinaryFile(const std::string &filename) const
+{
+    fstream f;
+    f.open(filename.c_str(), ios_base::out | ios::binary);
+
+    unsigned int nb_nodes = m_nodes.size();
+    float weight;
+    unsigned int size_node = sizeof(NodeId) + F::L * sizeof(char) + sizeof(float) + sizeof(bool);
+    f.write((char*)&nb_nodes, sizeof(nb_nodes));
+    f.write((char*)&size_node, sizeof(size_node));
+    f.write((char*)&m_k, sizeof(m_k));
+    f.write((char*)&m_L, sizeof(m_L));
+    f.write((char*)&m_scoring, sizeof(m_scoring));
+    f.write((char*)&m_weighting, sizeof(m_weighting));
+
+    for (size_t i = 1; i < nb_nodes; i++)
+    {
+        const Node& node = m_nodes[i];
+        f.write((char*)&node.parent, sizeof(node.parent));
+        f.write((char*)node.descriptor.data, F::L);
+        weight = node.weight;
+        f.write((char*)&weight, sizeof(weight));
+        bool is_leaf = node.isLeaf();
+        f.write((char*)&is_leaf, sizeof(is_leaf));
+    }
+    f.close();
 }
 
 } // namespace DBoW2
